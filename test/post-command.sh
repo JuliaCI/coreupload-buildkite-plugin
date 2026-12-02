@@ -9,18 +9,30 @@ mkdir -p "${TMP}/bin"
 
 cat > "${TMP}/bin/lldb" <<'LLDB'
 #!/usr/bin/env bash
-# Called as: lldb -x [--file EXE] -c CORE --batch -o CMD -Q
-EXE="" CORE="" CMD=""
+# Called as: lldb -x [-O BEFORE] [--file EXE] -c CORE --batch -o CMD -Q
+EXE="" CORE="" CMD="" BEFORE=""
 while (( $# )); do
     case "$1" in
+        -O) BEFORE="$2"; shift ;;
         --file) EXE="$2"; shift ;;
         -c) CORE="$2"; shift ;;
         -o) CMD="$2"; shift ;;
     esac
     shift
 done
+# For OLD_LLDB=1: an lldb without the setting, where setting it fails and ends the batch
+WANT_BEFORE="settings set show-progress false"
+if [[ -n "${OLD_LLDB:-}" ]]; then WANT_BEFORE=""; fi
+if [[ "${CMD}" == "settings show show-progress" ]]; then
+    if [[ -n "${OLD_LLDB:-}" ]]; then echo "error: invalid value path 'show-progress'" >&2; exit 1; fi
+    echo "show-progress (boolean) = true"
+    exit 0
+fi
+if [[ "${BEFORE}" != "${WANT_BEFORE}" ]]; then
+    echo "lldb got -O '${BEFORE}' for ${CORE}" >> "${LOG}.badcall"
+fi
 if [[ -n "${WANT_EXE:-}" && "${EXE}" != "${PWD}/${WANT_EXE}" ]]; then
-    echo "lldb got executable '${EXE}' for ${CORE}" >> "${LOG}.badexe"
+    echo "lldb got executable '${EXE}' for ${CORE}" >> "${LOG}.badcall"
 fi
 case "${CMD}" in
     "image list") if [[ -n "${NO_IMAGES:-}" ]]; then exit 1; fi
@@ -84,7 +96,7 @@ function run() {
         "$@" timeout 60 bash "${REPO_DIR}/hooks/post-command" > "${WORK}/output" 2>&1) || true
     if [[ -n "${WRITER}" ]]; then wait "${WRITER}" || true; fi
     local GOT_DEBUGGED GOT_UPLOADED LEFT
-    touch "${WORK}/log.debugged" "${WORK}/log.uploaded" "${WORK}/log.sizes" "${WORK}/log.badexe"
+    touch "${WORK}/log.debugged" "${WORK}/log.uploaded" "${WORK}/log.sizes" "${WORK}/log.badcall"
     GOT_DEBUGGED="$(sed 's|.*/||' "${WORK}/log.debugged" | tr '
 ' ' ')"
     GOT_UPLOADED="$(sed 's|.*/||' "${WORK}/log.uploaded" | tr '
@@ -96,11 +108,11 @@ function run() {
     local GOT_SIZE
     GOT_SIZE="$(sort -n "${WORK}/log.sizes" | tail -1)"
     if [[ "${GOT_DEBUGGED}" == "${DEBUGGED}" && "${GOT_UPLOADED}" == "${UPLOADED}" && "${LEFT}" == 0 \
-          && "${GOT_SIZE:-0}" -ge "${MIN_SIZE}" && ! -s "${WORK}/log.badexe" ]]; then
+          && "${GOT_SIZE:-0}" -ge "${MIN_SIZE}" && ! -s "${WORK}/log.badcall" ]]; then
         echo "ok   ${NAME}"
     else
         echo "FAIL ${NAME}: debugged '${GOT_DEBUGGED}' (want '${DEBUGGED}'), uploaded '${GOT_UPLOADED}' (want '${UPLOADED}'), ${LEFT} files left, largest bundle ${GOT_SIZE:-0} bytes (want >= ${MIN_SIZE})"
-        sed 's/^/     | /' "${WORK}/output" "${WORK}/log.badexe"
+        sed 's/^/     | /' "${WORK}/output" "${WORK}/log.badcall"
         FAILURES=$(( FAILURES + 1 ))
     fi
 }
@@ -215,6 +227,8 @@ run freebsd "${P}3.core ${P}1.core ${P}2.core " "${P}3.core.zst " \
 # Appending makes julia-pid1.core the newest
 run growing "${P}3.core ${P}2.core ${P}1.core " "${P}3.core.tar.zst ${P}2.core.tar.zst ${P}1.core.tar.zst " \
     GROW=1 BUILDKITE_PLUGIN_COREUPLOAD_MAX_UPLOADS=3
+# lldb is told not to report its progress, unless it lacks the setting
+run old_lldb "${P}3.core ${P}1.core ${P}2.core " "${P}3.core.tar.zst " OLD_LLDB=1
 run low_disk "${P}3.core ${P}1.core ${P}2.core " "" FREE_KIB=$(( 6 * 1024 * 1024 ))
 
 # gdb is preferred when installed, and lldb_commands alone then run nothing: warn when
