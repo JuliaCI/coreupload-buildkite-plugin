@@ -9,14 +9,24 @@ function core_executable() {
         awk 'NR == 2 { sub(/^ *[0-9]+ +[^ ]+ +[0-9]+ +/, ""); print }' | filter_existant_files
 }
 
+# On a terminal, which a Buildkite job has, lldb reports its progress: with DWARF to index,
+# that is a line in the log for each compile unit, megabytes of them ahead of a backtrace.
+# A command that fails ends a batch, so the setting is only for an lldb that has it.
+function lldb_quiet_command() {
+    if [[ "$(lldb -x --batch -o 'settings show show-progress' 2>/dev/null)" == *"show-progress (boolean)"* ]]; then
+        echo "settings set show-progress false"
+    fi
+}
+
 # Run lldb on a core, with its executable where we know it
 function lldb_core() {
     local COREFILE="${1}"
     shift
-    local EXECUTABLE
+    local EXECUTABLE QUIET
     EXECUTABLE="$(core_executable "${COREFILE}")"
+    QUIET="$(lldb_quiet_command)"
 
-    lldb -x ${EXECUTABLE:+--file "${EXECUTABLE}"} -c "${COREFILE}" "$@"
+    lldb -x ${QUIET:+-O "${QUIET}"} ${EXECUTABLE:+--file "${EXECUTABLE}"} -c "${COREFILE}" "$@"
 }
 
 function lldb_list_images() {
